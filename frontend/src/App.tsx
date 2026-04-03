@@ -9,7 +9,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import ChatInterface from './components/ChatInterface';
 import HierarchyTreePanel from './components/HierarchyTreePanel';
-import KnowledgeGraph3D from './components/KnowledgeGraph3D';
+import VerticalHierarchy from './components/VerticalHierarchy';
 import ParticlesBackground from './components/ParticlesBackground';
 import SessionsPanel from './components/SessionsPanel';
 import ToastContainer from './components/ToastContainer';
@@ -110,17 +110,10 @@ export default function App() {
         setCurrentNodeId(nodeId);
     }, []);
 
-    const handleGraphNodeSelect = useCallback(async (nodeId: string) => {
-        if (!sessionId) return;
-        try {
-            await jumpToNode(sessionId, nodeId);
-            setCurrentNodeId(nodeId);
-            setRefreshCounter(c => c + 1);
-            setChatRefreshCounter(c => c + 1);
-        } catch {
-            // ignore
-        }
-    }, [sessionId]);
+    const handleHierarchyJump = useCallback(() => {
+        setRefreshCounter(c => c + 1);
+        setChatRefreshCounter(c => c + 1);
+    }, []);
 
     return (
         <>
@@ -187,13 +180,13 @@ export default function App() {
                         />
                     </div>
 
-                    {/* Right Sidebar: 3D Knowledge Graph */}
+                    {/* Right Sidebar: Vertical Hierarchy */}
                     {sessionId && (
                         <aside className="sidebar-right">
-                            <KnowledgeGraph3D
+                            <VerticalHierarchy
                                 sessionId={sessionId}
                                 refreshTrigger={refreshCounter}
-                                onNodeSelect={handleGraphNodeSelect}
+                                onJump={handleHierarchyJump}
                             />
                         </aside>
                     )}

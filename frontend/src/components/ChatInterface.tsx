@@ -5,12 +5,14 @@
  * Supports IDK (expands sub-topics), IKnow (skip subtree), free-text answers.
  */
 
-import { useState, useRef, useEffect, useCallback } from 'react';
-import { Send, HelpCircle, CheckCircle, Loader2, Sparkles } from 'lucide-react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { Send, HelpCircle, CheckCircle, Loader2, Sparkles, Volume2, Mic, MessageSquare, Copy, Edit2, Paperclip } from 'lucide-react';
 import type { ChatMessage, PipelineStage, PipelineStats } from '../types';
 import MarkdownMessage from './MarkdownMessage';
 import BranchBreadcrumb from './BranchBreadcrumb';
 import RoadmapLoading from './RoadmapLoading';
+import VoiceMode from './VoiceMode';
+import './ChatInterface.css'; // Assuming we need to add some styles here
 import {
     startSession,
     sendMessage,
@@ -19,6 +21,8 @@ import {
     getSessionStatus,
     getChatHistory,
     getProgress,
+    editMessage,
+    uploadFile,
     RateLimitError,
     SessionLimitError,
     MessageLimitError,
@@ -62,6 +66,12 @@ export default function ChatInterface({ onSessionStart, onGraphUpdate, onNodeCha
     const [pipelineStage, setPipelineStage] = useState<PipelineStage>('planning');
     const [pipelineStats, setPipelineStats] = useState<PipelineStats>({});
     const [currentBranch, setCurrentBranch] = useState<string[]>([]);
+    const [isVoiceMode, setIsVoiceMode] = useState(false);
+    const [isSpeaking, setIsSpeaking] = useState(false);
+    const [editingMessageIndex, setEditingMessageIndex] = useState<number | null>(null);
+    const [editInput, setEditInput] = useState('');
+    const [isUploading, setIsUploading] = useState(false);
+    const [attachedFile, setAttachedFile] = useState<string | null>(null);
     const messagesEndRef = useRef<HTMLDivElement>(null);
     const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -143,6 +153,11 @@ export default function ChatInterface({ onSessionStart, onGraphUpdate, onNodeCha
                     if (history.messages?.length) {
                         setMessages(history.messages);
                         setRequiresAnswer(true);
+                        // Auto-speak the last message if in voice mode
+                        if (isVoiceMode) {
+                            const lastMsg = history.messages[history.messages.length - 1];
+                            if (lastMsg.role === 'assistant') handleSpeak(lastMsg.content);
+                        }
                     }
                     // Sync current node highlight from server state
                     try {
@@ -164,7 +179,38 @@ export default function ChatInterface({ onSessionStart, onGraphUpdate, onNodeCha
                 // transient
             }
         }, 2000);
-    }, [onGraphUpdate]);
+    }, [onGraphUpdate, isVoiceMode]);
+
+    // ── Voice & TTS ─────────────────────────────────────────────────────────
+
+    const handleSpeak = (text: string) => {
+        if (!window.speechSynthesis) return;
+        // Stop current speech
+        window.speechSynthesis.cancel();
+
+        // Remove markdown markers for cleaner reading
+        const cleanText = text
+            .replace(/[#*`_~]/g, '')
+            .replace(/\[([^\]]+)\]\([^\)]+\)/g, '$1')
+            .replace(/Click \*\*I Know This\*\* to advance to the next concept\./g, 'You can click I Know This to move forward.')
+            .replace(/Click \*\*I Don't Know\*\* for a full walkthrough\./g, 'Click I Don\'t Know for more details.');
+
+        const utterance = new SpeechSynthesisUtterance(cleanText);
+        utterance.rate = 1.0;
+        utterance.pitch = 1.0;
+        
+        // Try to find a nice English voice
+        const voices = window.speechSynthesis.getVoices();
+        const preferredVoice = voices.find(v => v.lang.startsWith('en') && v.name.includes('Google')) 
+                             || voices.find(v => v.lang.startsWith('en'));
+        if (preferredVoice) utterance.voice = preferredVoice;
+
+        utterance.onstart = () => setIsSpeaking(true);
+        utterance.onend = () => setIsSpeaking(false);
+        utterance.onerror = () => setIsSpeaking(false);
+
+        window.speechSynthesis.speak(utterance);
+    };
 
     // ── Start session ───────────────────────────────────────────────────────
 
@@ -195,6 +241,52 @@ export default function ChatInterface({ onSessionStart, onGraphUpdate, onNodeCha
         }
     };
 
+    // ── Edit message ────────────────────────────────────────────────────────
+
+    const handleEditMessage = async () => {
+        if (!sessionId || !editInput.trim()) return;
+        setLoading(true);
+        setRequiresAnswer(false);
+        const newText = editInput;
+        setEditInput('');
+        setEditingMessageIndex(null);
+
+        try {
+            const res = await editMessage(sessionId, newText);
+            // Refresh history to get the updated conversation
+            const history = await getChatHistory(sessionId);
+            setMessages(history.messages);
+            setRequiresAnswer(res.requires_answer);
+            if (res.current_node_id) onNodeChange?.(res.current_node_id);
+            onGraphUpdate?.();
+        } catch (err) {
+            addToast?.(`Failed to edit: ${err instanceof Error ? err.message : 'Error'}`, 'error');
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const handleCopy = (text: string) => {
+        navigator.clipboard.writeText(text);
+        addToast?.('Copied to clipboard!', 'info');
+    };
+
+    const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!sessionId || !file) return;
+
+        setIsUploading(true);
+        try {
+            const res = await uploadFile(sessionId, file);
+            setAttachedFile(res.filename);
+            addToast?.(`Uploaded ${res.filename}. Send a message to process it.`, 'info');
+        } catch (err) {
+            addToast?.(`Upload failed: ${err instanceof Error ? err.message : 'Error'}`, 'error');
+        } finally {
+            setIsUploading(false);
+        }
+    };
+
     // ── Send message ────────────────────────────────────────────────────────
 
     const handleSendMessage = async () => {
@@ -204,12 +296,19 @@ export default function ChatInterface({ onSessionStart, onGraphUpdate, onNodeCha
         };
         setMessages((prev) => [...prev, userMsg]);
         setInput('');
+        setAttachedFile(null);
         setLoading(true);
         setRequiresAnswer(false);
         try {
             const res = await sendMessage(sessionId, input);
-            setMessages((prev) => [...prev, ...res.messages.filter((m) => m.role !== 'user')]);
+            const newMsgs = res.messages.filter((m) => m.role !== 'user');
+            setMessages((prev) => [...prev, ...newMsgs]);
             setRequiresAnswer(res.requires_answer);
+            
+            if (isVoiceMode && newMsgs.length > 0) {
+                handleSpeak(newMsgs[newMsgs.length - 1].content);
+            }
+
             if (res.current_node_id) onNodeChange?.(res.current_node_id);
             if (res.current_branch) setCurrentBranch(res.current_branch);
             onGraphUpdate?.();
@@ -356,11 +455,73 @@ export default function ChatInterface({ onSessionStart, onGraphUpdate, onNodeCha
                     )}
 
                     {!isResearching && (
+                        <div className="voice-toggle-bar">
+                            <button 
+                                className={`mode-toggle ${isVoiceMode ? 'active' : ''}`}
+                                onClick={() => setIsVoiceMode(!isVoiceMode)}
+                            >
+                                {isVoiceMode ? (
+                                    <><MessageSquare size={16} /><span>Switch to Chat Mode</span></>
+                                ) : (
+                                    <><Mic size={16} /><span>Switch to Voice Mode</span></>
+                                )}
+                            </button>
+                        </div>
+                    )}
+
+                    {!isResearching && !isVoiceMode && (
                         <div className="messages-area">
                             {messages.map((msg, i) => (
                                 <div key={i} className={`message message-${msg.role}`}>
                                     <div className={`bubble bubble-${msg.role}`}>
-                                        <MarkdownMessage content={msg.content} role={msg.role} />
+                                        {editingMessageIndex === i ? (
+                                            <div className="edit-box">
+                                                <textarea 
+                                                    className="edit-input"
+                                                    value={editInput}
+                                                    onChange={(e) => setEditInput(e.target.value)}
+                                                    rows={3}
+                                                />
+                                                <div className="edit-actions">
+                                                    <button onClick={() => setEditingMessageIndex(null)}>Cancel</button>
+                                                    <button className="save-btn" onClick={handleEditMessage}>Save & Regenerate</button>
+                                                </div>
+                                            </div>
+                                        ) : (
+                                            <>
+                                                <MarkdownMessage content={msg.content} role={msg.role} />
+                                                <div className="message-actions">
+                                                    <button 
+                                                        className="action-icon-btn" 
+                                                        onClick={() => handleCopy(msg.content)}
+                                                        title="Copy text"
+                                                    >
+                                                        <Copy size={14} />
+                                                    </button>
+                                                    {msg.role === 'assistant' && (
+                                                        <button 
+                                                            className="action-icon-btn" 
+                                                            onClick={() => handleSpeak(msg.content)}
+                                                            title="Read aloud"
+                                                        >
+                                                            <Volume2 size={14} />
+                                                        </button>
+                                                    )}
+                                                    {msg.role === 'user' && i === messages.length - (messages[messages.length-1].role === 'assistant' ? 2 : 1) && (
+                                                        <button 
+                                                            className="action-icon-btn edit-btn" 
+                                                            onClick={() => {
+                                                                setEditingMessageIndex(i);
+                                                                setEditInput(msg.content);
+                                                            }}
+                                                            title="Edit response"
+                                                        >
+                                                            <Edit2 size={14} />
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            </>
+                                        )}
                                     </div>
                                 </div>
                             ))}
@@ -391,35 +552,51 @@ export default function ChatInterface({ onSessionStart, onGraphUpdate, onNodeCha
                                     </button>
                                 </div>
                             )}
-                            <div className="input-group">
+                            <div className="input-row">
+                                <label className="upload-btn">
+                                    <input 
+                                        type="file" 
+                                        style={{ display: 'none' }} 
+                                        onChange={handleFileUpload} 
+                                        disabled={isUploading || loading}
+                                    />
+                                    {isUploading ? <Loader2 className="spin" size={20} /> : <Paperclip size={20} />}
+                                </label>
                                 <textarea
-                                    id="answer-input"
-                                    name="answer"
-                                    className="answer-input"
-                                    placeholder="Type your answer or ask a follow-up question..."
+                                    className="chat-input"
+                                    placeholder={attachedFile ? `Context: ${attachedFile}. Type your question...` : "Type your answer or question..."}
                                     value={input}
                                     onChange={(e) => setInput(e.target.value)}
                                     onKeyDown={(e) => {
-                                        if (e.key === 'Enter' && !e.shiftKey && input.trim()) {
+                                        if (e.key === 'Enter' && !e.shiftKey) {
                                             e.preventDefault();
                                             handleSendMessage();
                                         }
                                     }}
+                                    rows={1}
                                     disabled={loading}
-                                    rows={3}
                                 />
-                                <div className="input-footer">
-                                    <span />
-                                    <button
-                                        className="send-btn"
-                                        onClick={handleSendMessage}
-                                        disabled={loading || !input.trim()}
-                                    >
-                                        <Send size={18} />
-                                    </button>
-                                </div>
+                                <button
+                                    className="send-btn"
+                                    onClick={handleSendMessage}
+                                    disabled={loading || (!input.trim() && !attachedFile)}
+                                >
+                                    {loading ? <Loader2 className="spin" size={20} /> : <Send size={18} />}
+                                </button>
                             </div>
                         </div>
+                    )}
+                    {isVoiceMode && (
+                        <VoiceMode 
+                            isSpeaking={isSpeaking}
+                            isUserSpeaking={false} // Will be handled inside VoiceMode for now
+                            lastMessage={messages.length > 0 ? messages[messages.length - 1].content : ""}
+                            onUserSpeech={(text) => {
+                                setInput(text);
+                                handleSendMessage();
+                            }}
+                            onClose={() => setIsVoiceMode(false)}
+                        />
                     )}
                 </>
             )}

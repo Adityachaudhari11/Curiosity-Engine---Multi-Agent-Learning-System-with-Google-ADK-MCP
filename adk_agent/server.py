@@ -24,7 +24,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
@@ -436,9 +436,19 @@ async def _expand_node(session, node_id):
 # ── ADK runner ─────────────────────────────────────────────────────────────────
 
 async def _run_agent(runner, user_id, session_id, text):
-    message = genai_types.Content(
-        role="user", parts=[genai_types.Part(text=text)],
-    )
+    # Check for pending files
+    s = sessions.get(session_id)
+    file_bytes = s.get("pending_file_bytes") if s else None
+    file_mime = s.get("pending_file_mime") if s else None
+    
+    parts = [genai_types.Part(text=text)]
+    if file_bytes:
+        parts.append(genai_types.Part(inline_data=genai_types.Blob(data=file_bytes, mime_type=file_mime)))
+        s["pending_file_id"] = None
+        s["pending_file_bytes"] = None
+        s["pending_file_mime"] = None
+
+    message = genai_types.Content(role="user", parts=parts)
     for attempt in range(3):
         await _rate_gate()
         try:
@@ -644,6 +654,15 @@ class SidReq(BaseModel):
 class JumpReq(BaseModel):
     session_id: str
     node_id: str
+
+class EditReq(BaseModel):
+    session_id: str
+    new_text: str
+
+class UploadResp(BaseModel):
+    session_id: str
+    file_id: str
+    filename: str
 
 
 # ── Routes: Chat ───────────────────────────────────────────────────────────────
@@ -963,6 +982,22 @@ async def delete_session(sid: str):
                 print(f"[Firestore] Delete error for {sid}: {e}")
     return {"deleted": sid}
 
+
+@app.post("/api/chat/upload/{sid}")
+async def upload_file(sid: str, file: UploadFile = File(...)):
+    s = sessions.get(sid)
+    if not s:
+        raise HTTPException(404, "Session not found")
+    
+    content = await file.read()
+    fid = str(uuid.uuid4())
+    
+    # Store in session state briefly
+    s["pending_file_id"] = fid
+    s["pending_file_bytes"] = content
+    s["pending_file_mime"] = file.content_type
+    
+    return {"session_id": sid, "file_id": fid, "filename": file.filename}
 
 @app.get("/api/quota")
 async def quota_status():

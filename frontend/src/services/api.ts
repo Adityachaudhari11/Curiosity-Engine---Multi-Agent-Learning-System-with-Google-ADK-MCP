@@ -134,6 +134,27 @@ export async function jumpToNode(sessionId: string, nodeId: string): Promise<Cha
     });
 }
 
+export async function editMessage(sid: string, newText: string): Promise<ChatResponse> {
+    const res = await fetch(`${API_BASE}/api/chat/edit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid, new_text: newText }),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+}
+
+export async function uploadFile(sid: string, file: File): Promise<{ session_id: string; file_id: string; filename: string }> {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await fetch(`${API_BASE}/api/chat/upload/${sid}`, {
+        method: 'POST',
+        body: formData,
+    });
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+}
+
 // ── Graph (legacy) ──────────────────────────────────────────────
 
 export async function getGraphData(sessionId: string): Promise<KnowledgeGraphData> {
